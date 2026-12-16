@@ -36,7 +36,10 @@ use PHPNomad\Loader\Interfaces\Loadable;
  *
  * 1. No initializer may resolve Request, Response, or anything that injects
  *    them while the app boots. An object built before this initializer loads
- *    keeps the app's own object for the life of the worker.
+ *    keeps the app's own object for the life of the worker. The loader
+ *    builds REST strategies at boot, so a strategy or middleware must
+ *    resolve Request and Response when it dispatches, not keep them from its
+ *    constructor.
  * 2. Pass every app interface that the concrete Request or Response is bound
  *    under as an extra abstract. Otherwise the container hands out one cached
  *    concrete object for that interface.

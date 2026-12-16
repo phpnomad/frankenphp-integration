@@ -195,7 +195,9 @@ class WorkerRunner
      * - a Resetter is bound.
      *
      * It cannot see objects that were built before FrankenPhpInitializer
-     * loaded, or classes that inject the concrete Request or Response class.
+     * loaded, such as a REST strategy the loader built at boot, or classes
+     * that inject the concrete Request or Response class. The container has
+     * no public way to list the objects it has built.
      *
      * @throws WorkerConfigurationException
      */
