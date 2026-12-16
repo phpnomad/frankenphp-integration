@@ -1,0 +1,23 @@
+{
+    "name": "phpnomad/frankenphp-integration",
+    "description": "Run PHPNomad apps in FrankenPHP worker mode",
+    "version": "1.0.0",
+    "type": "library",
+    "homepage": "https://github.com/phpnomad/frankenphp-integration",
+    "readme": "README.md",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Alex Standiford",
+            "email": "alex@standiford.us"
+        }
+    ],
+    "require": {
+        "php": ">=8.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "PHPNomad\\FrankenPhp\\Integration\\": "lib/"
+        }
+    }
+}
