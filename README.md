@@ -220,7 +220,11 @@ To set the values in code, pass `new WorkerSettings(1000, 300)` as the second ar
 Some apps need a different signal than age, such as a config file that changed on disk. Pass a callable as the third argument to `WorkerSettings`. The runner calls it after each request. When it returns `true`, the worker stops after that request.
 
 ```php
-$settings = new WorkerSettings(500, 300, function (): bool {
+$bootTime = filemtime('/app/config/fleet.json');
+
+$settings = new WorkerSettings(500, 300, function () use ($bootTime): bool {
+	clearstatcache(true, '/app/config/fleet.json');
+
 	return filemtime('/app/config/fleet.json') !== $bootTime;
 });
 
