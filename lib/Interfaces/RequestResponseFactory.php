@@ -11,6 +11,10 @@ use PHPNomad\Http\Interfaces\Response;
  * The package does not know which classes an app uses. The app supplies them
  * through this factory, usually by passing two callables to
  * FrankenPhpInitializer.
+ *
+ * Both methods must construct a new object on every call. Never return an
+ * object from the container, because the container returns the same object
+ * every time and every request would then share it.
  */
 interface RequestResponseFactory
 {

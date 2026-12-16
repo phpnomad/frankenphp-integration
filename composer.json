@@ -1,7 +1,7 @@
 {
     "name": "phpnomad/frankenphp-integration",
     "description": "Run PHPNomad apps in FrankenPHP worker mode",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "type": "library",
     "homepage": "https://github.com/phpnomad/frankenphp-integration",
     "readme": "README.md",

@@ -18,6 +18,10 @@ interface CurrentRequestStore
     /**
      * Starts a new request. Builds a fresh Request and Response and makes
      * them the current pair, replacing any pair left from before.
+     *
+     * Implementations should refuse a Request or Response that is the same
+     * object as the previous request's, because sharing it is the leak this
+     * package exists to stop.
      */
     public function begin(): void;
 

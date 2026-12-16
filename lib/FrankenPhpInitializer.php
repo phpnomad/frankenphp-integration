@@ -31,6 +31,20 @@ use PHPNomad\Loader\Interfaces\Loadable;
  *     fn() => new MyResponse()
  * );
  * ```
+ *
+ * Three rules keep requests apart. WorkerRunner can check only part of them.
+ *
+ * 1. No initializer may resolve Request, Response, or anything that injects
+ *    them while the app boots. An object built before this initializer loads
+ *    keeps the app's own object for the life of the worker.
+ * 2. Pass every app interface that the concrete Request or Response is bound
+ *    under as an extra abstract. Otherwise the container hands out one cached
+ *    concrete object for that interface.
+ * 3. No class may inject the concrete Request or Response class. The
+ *    container builds one instance of it and shares it across requests.
+ *
+ * The two callables must construct a new object on every call. They must not
+ * resolve the object from the container.
  */
 class FrankenPhpInitializer implements HasClassDefinitions, HasListeners, CanSetContainer, Loadable
 {
@@ -39,9 +53,9 @@ class FrankenPhpInitializer implements HasClassDefinitions, HasListeners, CanSet
     protected RequestResponseFactory $factory;
 
     /**
-     * @param callable(): Request $createRequest Builds the app's own Request for
+     * @param callable(): Request $createRequest Builds a new app Request for
      *        the request that just started.
-     * @param callable(): Response $createResponse Builds an empty app Response.
+     * @param callable(): Response $createResponse Builds a new, empty app Response.
      * @param list<class-string> $requestAbstracts Extra types to bind to the
      *        pass-through Request, such as an app interface that extends
      *        PHPNomad's Request. The pass-through class must be one of them.
@@ -91,8 +105,9 @@ class FrankenPhpInitializer implements HasClassDefinitions, HasListeners, CanSet
     }
 
     /**
-     * Binds the app's factory and, when the container can reset its own
-     * objects, binds the container as the Resetter.
+     * Binds the app's factory and the list of pass-through bindings and, when
+     * the container can reset its own objects, binds the container as the
+     * Resetter.
      *
      * @throws WorkerConfigurationException
      */
@@ -108,6 +123,14 @@ class FrankenPhpInitializer implements HasClassDefinitions, HasListeners, CanSet
 
         $factory = $this->factory;
         $container->bindFactory(RequestResponseFactory::class, fn() => $factory);
+
+        $bindings = new PassThroughBindings(
+            array_merge([Request::class], $this->requestAbstracts),
+            array_merge([Response::class], $this->responseAbstracts),
+            $this->passThroughRequest,
+            $this->passThroughResponse
+        );
+        $container->bindFactory(PassThroughBindings::class, fn() => $bindings);
 
         if ($container instanceof Resetter) {
             $container->bindFactory(Resetter::class, fn() => $container);
