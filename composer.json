@@ -6,6 +6,7 @@
     "homepage": "https://github.com/phpnomad/frankenphp-integration",
     "readme": "README.md",
     "license": "MIT",
+    "keywords": ["phpnomad", "frankenphp", "worker", "long-running"],
     "authors": [
         {
             "name": "Alex Standiford",
@@ -13,11 +14,34 @@
         }
     ],
     "require": {
-        "php": ">=8.2"
+        "php": ">=8.2",
+        "phpnomad/auth": "^1.0",
+        "phpnomad/di": "^2.1",
+        "phpnomad/event": "^1.0",
+        "phpnomad/http": "^1.1",
+        "phpnomad/loader": "^2.0",
+        "phpnomad/logger": "^1.0"
+    },
+    "require-dev": {
+        "phpnomad/datastore": "^2.0",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^9.6"
     },
     "autoload": {
         "psr-4": {
             "PHPNomad\\FrankenPhp\\Integration\\": "lib/"
         }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "PHPNomad\\FrankenPhp\\Integration\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "phpstan": "phpstan analyse --memory-limit=512M"
+    },
+    "config": {
+        "sort-packages": true
     }
 }

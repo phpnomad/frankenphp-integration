@@ -1,0 +1,35 @@
+# FrankenPHP in worker mode for a PHPNomad service.
+# https://frankenphp.dev/docs/worker/
+
+{
+	# Railway and most hosts end TLS in front of the container.
+	auto_https off
+	admin off
+
+	frankenphp {
+		# Total PHP threads. Each worker thread boots its own copy of the app,
+		# so memory grows with this number. Set it from measured memory.
+		num_threads {$NUM_THREADS:8}
+	}
+}
+
+:{$PORT:8080} {
+	root * /app/public
+
+	# Answer health checks without PHP.
+	respond /healthz "ok" 200
+
+	php_server {
+		try_files {path} worker.php
+		worker {
+			file /app/public/worker.php
+			# How many threads run the worker. Keep it equal to num_threads
+			# unless some requests must stay in classic mode.
+			num {$NUM_THREADS:8}
+			# Send every request that is not a static file to the worker.
+			match *
+			# Requests one worker serves before it restarts. WorkerRunner reads it.
+			env MAX_REQUESTS {$MAX_REQUESTS:500}
+		}
+	}
+}
