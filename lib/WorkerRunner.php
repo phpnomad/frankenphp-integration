@@ -35,8 +35,10 @@ use Throwable;
  * with its trace, passed to the bound LoggerStrategy and to the optional error
  * callback, and answered with a 500 when no headers went out yet. The worker
  * keeps serving. A Throwable from the cleanup between requests is reported the
- * same way. After the configured number of requests the runner returns, so
- * FrankenPHP starts a fresh worker.
+ * same way. After the configured number of requests, or once the worker has run
+ * for the configured number of seconds, or when the settings' stop check says
+ * so, the runner returns after the request in hand, so FrankenPHP starts a
+ * fresh worker.
  *
  * Outside FrankenPHP worker mode the runner serves exactly one request. A
  * Throwable is reported, the request is ended, and then the Throwable is
@@ -81,7 +83,7 @@ class WorkerRunner
     }
 
     /**
-     * Serves requests until the loop stops or the request limit is reached.
+     * Serves requests until the loop stops or a limit is reached.
      *
      * @param callable(Request, Response): void $handler The app's per-request
      *        code: dispatch, then send the response. It receives the app's
@@ -103,6 +105,9 @@ class WorkerRunner
 
         $this->handled = 0;
         $maxRequests = $this->settings->getMaxRequests();
+        $maxAge = $this->settings->getMaxAgeSeconds();
+        $shouldStop = $this->settings->getShouldStop();
+        $startedAt = $this->now();
         $handleOne = function () use ($handler, $store, $events, $logger): void {
             $this->handleOne($handler, $store, $events, $logger);
         };
@@ -119,9 +124,44 @@ class WorkerRunner
             if (!$keepRunning) {
                 break;
             }
+
+            // The request in hand is done. Stop here if the worker is too old
+            // or the app asks for a fresh one.
+            if ($maxAge > 0 && $this->now() - $startedAt >= $maxAge) {
+                break;
+            }
+
+            if ($shouldStop !== null && $this->askShouldStop($shouldStop, $logger)) {
+                break;
+            }
         }
 
         return $this->handled;
+    }
+
+    /**
+     * The current time in seconds. Tests override this to control the clock.
+     */
+    protected function now(): float
+    {
+        return microtime(true);
+    }
+
+    /**
+     * Asks the app's stop check. A check that throws is reported and counts as
+     * "keep running", so a broken check never takes the worker down.
+     *
+     * @param Closure(): bool $shouldStop
+     */
+    protected function askShouldStop(Closure $shouldStop, ?LoggerStrategy $logger): bool
+    {
+        try {
+            return $shouldStop() === true;
+        } catch (Throwable $e) {
+            $this->reportFailure($e, $logger, 'the stop check failed');
+
+            return false;
+        }
     }
 
     /**
