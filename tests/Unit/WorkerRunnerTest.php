@@ -30,13 +30,21 @@ use RuntimeException;
 
 class WorkerRunnerTest extends TestCase
 {
+    private string $log = '';
+
+    private string|false $previousLog = false;
+
     protected function setUp(): void
     {
         AppResponse::$sent = [];
+        $this->log = (string) tempnam(sys_get_temp_dir(), 'fpi');
+        $this->previousLog = ini_set('error_log', $this->log);
     }
 
     protected function tearDown(): void
     {
+        ini_set('error_log', (string) $this->previousLog);
+        @unlink($this->log);
         $_GET = [];
         unset($_SERVER['HTTP_ORIGIN'], $_SERVER['MAX_REQUESTS']);
     }
@@ -178,6 +186,69 @@ class WorkerRunnerTest extends TestCase
         /** @var TestEventStrategy $events */
         $events = $container->get(EventStrategy::class);
         $this->assertSame(array_fill(0, 5, RequestStarted::class), $events->broadcasts);
+    }
+
+    public function testResetsBeforeTheFactoriesBuildTheNextRequest(): void
+    {
+        // The app builds each Request with the session's user, and its auth
+        // step fills the session during the request. Request 2 is bob's and
+        // must not be built with alice still in the session.
+        $container = new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\TestContainer();
+        $session = $container->get(\PHPNomad\FrankenPhp\Integration\Tests\Fixtures\Session::class);
+        (new \PHPNomad\Loader\Bootstrapper(
+            $container,
+            new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\EventsInitializer(),
+            new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\AppInitializer(),
+            new \PHPNomad\FrankenPhp\Integration\FrankenPhpInitializer(
+                fn() => new AppRequest([], $_GET, '', $session->user),
+                fn() => new AppResponse()
+            )
+        ))->load();
+
+        $builtWith = [];
+        $loop = new ScriptedRequestLoop([['get' => ['name' => 'alice']], ['get' => ['name' => 'bob']]]);
+        (new WorkerRunner($container, new WorkerSettings(0), $loop))->run(
+            function (Request $request) use ($session, &$builtWith): void {
+                $builtWith[] = [$request->getParam('name'), $request->getUser()];
+                $session->user = new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\NamedUser((string) $request->getParam('name'));
+            }
+        );
+
+        $this->assertSame([['alice', null], ['bob', null]], $builtWith);
+    }
+
+    public function testFiresTheResetBeforeBuildingTheRequest(): void
+    {
+        $order = [];
+        $container = new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\TestContainer();
+        (new \PHPNomad\Loader\Bootstrapper(
+            $container,
+            new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\EventsInitializer(),
+            new \PHPNomad\FrankenPhp\Integration\Tests\Fixtures\AppInitializer(),
+            new \PHPNomad\FrankenPhp\Integration\FrankenPhpInitializer(
+                function () use (&$order) {
+                    $order[] = 'build';
+
+                    return new AppRequest();
+                },
+                fn() => new AppResponse()
+            )
+        ))->load();
+        $events = $container->get(EventStrategy::class);
+        $events->attach(RequestStarted::class, function () use (&$order): void {
+            $order[] = 'reset';
+        });
+        $order = [];
+
+        (new WorkerRunner($container, new WorkerSettings(0), new ScriptedRequestLoop([[], []])))->run(
+            function () use (&$order): void {
+                $order[] = 'handle';
+            }
+        );
+
+        // The first two builds are the runner's start-up check that the
+        // factory builds a new object on each call.
+        $this->assertSame(['build', 'build', 'reset', 'build', 'handle', 'reset', 'build', 'handle'], $order);
     }
 
     public function testStopsAfterMaxRequests(): void

@@ -89,14 +89,40 @@ To move an existing front controller to this shape, do these steps:
 
 For each request, `WorkerRunner` does these steps in order:
 
-1. It starts a new current Request and Response. It builds them with the two callables you gave `FrankenPhpInitializer`.
-2. It fires the package's `RequestStarted` event. The package's listener calls `Resetter::reset()`, which resets every built object that implements `CanReset`.
+1. It fires the package's `RequestStarted` event. The package's listener calls `Resetter::reset()`, which resets every built object that implements `CanReset`. The reset comes first, so your request factories never read the previous request's state.
+2. It starts a new current Request and Response. It builds them with the two callables you gave `FrankenPhpInitializer`.
 3. It calls your handler with your app's own Request and Response for this request.
 4. It ends the request, drops the current pair, and runs `gc_collect_cycles()`.
 
-If the handler throws, the runner logs the error through the bound `LoggerStrategy` (or `error_log()` when none is bound). It sends a bare 500 when no headers went out yet, and then it serves the next request.
+### Errors
 
-Before the first request, the runner checks the wiring. It refuses to start if `Request` or `Response` resolves to something other than the pass-through classes, or if no `Resetter` is bound. Either problem would let one request's state reach another.
+The runner always writes a failed request's exception to the PHP error log with its full stack trace. It also passes the exception to the bound `LoggerStrategy`, if there is one. The error log always gets the entry, because a bound logger does not always write anywhere. phpnomad/core's `Logger`, for example, only broadcasts an `ItemLogged` event.
+
+What happens next depends on the mode.
+
+- **Worker mode.** The runner sends a bare 500 when no headers went out yet, calls your error callback if you gave one, and serves the next request. `set_exception_handler()` does not fire in worker mode until the worker script ends. To reach the same handler, pass it as the fourth argument: `new WorkerRunner($container, null, null, fn(Throwable $e) => $reporter->report($e))`.
+- **Single-request mode** (php-fpm, classic FrankenPHP, the CLI). The runner ends the request and then rethrows the exception. PHP handles it as it does for a plain front controller: it logs it, calls the handler set with `set_exception_handler()`, sends the 500, and sets the exit status. The error log then holds two entries for the failure, the runner's and PHP's.
+
+An exception from a destructor between requests, during `gc_collect_cycles()` or when the request's objects are dropped, is reported the same way. The worker keeps serving.
+
+### Start-up checks
+
+Before the first request, the runner checks the wiring it can see. It refuses to start in these cases:
+
+- `Request`, `Response`, or an extra type you passed to `FrankenPhpInitializer` resolves to something other than the pass-through object. A later initializer that binds one of them again causes this.
+- Your concrete Request or Response implements an app interface that extends PHPNomad's `Request` or `Response`, the container resolves that interface, and you did not pass it as an extra type.
+- A factory callable returns the same object on two calls. The runner calls each factory twice to find out.
+- No `Resetter` is bound.
+
+The checks prove only that these types resolve to the pass-through objects now. They cannot see objects that the container built before `FrankenPhpInitializer` loaded, or classes that inject your concrete Request or Response class. The rules below cover those cases.
+
+### Rules for worker mode
+
+Follow these three rules. If you break one, the worker shares one object across requests, and the start-up checks cannot always see it.
+
+1. **Nothing may resolve `Request`, `Response`, or a service that injects them while the app boots.** An object built before `FrankenPhpInitializer` loads keeps your app's own Response for the life of the worker. The most common case is a REST strategy or a middleware. PHPNomad's loader builds the REST strategy during boot, when it registers an initializer's controllers, and an earlier initializer's `load()` method can build middleware. So any strategy or middleware that the loader builds at boot must not keep `Request` or `Response` from its constructor. Resolve them from the container when it dispatches, or take them as method arguments. A strategy that broke this rule in a real service sent the headers of one request's 404, 405 and error responses with later requests. The runner cannot detect this, because a PHPNomad container has no public way to list the objects it has built.
+2. **Pass every app interface that your concrete Request or Response is bound under as an extra type.** If your app binds `AppResponse` to both `Response` and `SendableResponse`, pass `SendableResponse` to `FrankenPhpInitializer`, with a pass-through subclass that implements it. The runner detects this case when the interface extends PHPNomad's `Request` or `Response`.
+3. **No class may inject your concrete Request or Response class.** The container builds one instance of the concrete class and gives it to every class that asks, across all requests. Type the dependency against the interface. The runner cannot detect this.
 
 ## Make a holder resettable with CanReset
 
@@ -132,7 +158,11 @@ A static property cannot be reset this way. Move static per-request state into a
 
 ## Your app's Request and Response
 
-The package does not know your concrete classes. You give `FrankenPhpInitializer` two callables. The first builds your Request for the request that just started. The second builds an empty Response. FrankenPHP refreshes `$_SERVER`, `$_GET`, `$_POST` and `php://input` for each request in worker mode, so a `fromGlobals()` constructor works.
+The package does not know your concrete classes. You give `FrankenPhpInitializer` two callables. The first builds your Request for the request that just started. The second builds an empty Response.
+
+Each callable must construct a new object on every call, for example `fn() => new Response()`. Never resolve the object from the container, as in `fn() => $container->get(AppResponse::class)`. The container returns the same object every time, so every request would share it. The store refuses an object that is the same as the previous request's, and the start-up check refuses a factory that returns one object twice.
+
+FrankenPHP refreshes `$_SERVER`, `$_GET`, `$_POST` and `php://input` for each request in worker mode, so a `fromGlobals()` constructor works.
 
 The package binds `PassThroughRequest` to `PHPNomad\Http\Interfaces\Request` and `PassThroughResponse` to `PHPNomad\Http\Interfaces\Response`. Every class that injects those interfaces gets the pass-through object, and each call on it reaches the object for the request in progress.
 
@@ -151,11 +181,11 @@ new FrankenPhpInitializer(
 );
 ```
 
-Code that types against your concrete Response class cannot receive the pass-through object. Type it against the interface instead.
+Code that types against your concrete Response class cannot receive the pass-through object. The container builds one instance of the concrete class instead and shares it across every request. Type such code against the interface.
 
 ## Classic mode, php-fpm and WordPress
 
-When the entry file runs outside FrankenPHP worker mode, `WorkerRunner` serves exactly one request and returns. The same file works under php-fpm and classic FrankenPHP with no change. The pass-through objects still work. They forward to the one Request and Response of that request.
+When the entry file runs outside FrankenPHP worker mode, `WorkerRunner` serves exactly one request and returns. The same file works under php-fpm and classic FrankenPHP. The pass-through objects forward to the one Request and Response of that request. An uncaught exception reaches PHP as it does without the package, so the error log, `set_exception_handler()`, the 500 status and the exit status behave as before. The runner also writes its own error log entry and calls the bound `LoggerStrategy` first.
 
 Code that runs outside the runner, such as a CLI command, can still use the pass-through objects. The store starts a request the first time something reads it.
 
@@ -183,14 +213,16 @@ Set the thread count and the request limit from the service's measured memory. E
 | Class | What it does |
 | --- | --- |
 | `FrankenPhpInitializer` | Binds the store, the pass-through Request and Response, the factory, and the container as `Resetter`. Registers the reset listener. Load it last. |
-| `WorkerRunner` | Runs the request loop around your handler. Takes the booted container, optional `WorkerSettings`, and an optional `RequestLoop`. |
+| `WorkerRunner` | Runs the request loop around your handler. Takes the booted container, optional `WorkerSettings`, an optional `RequestLoop`, and an optional error callback for worker mode. |
 | `WorkerSettings` | Holds the request limit. `WorkerSettings::fromEnvironment()` reads `MAX_REQUESTS`. |
 | `Http\PassThroughRequest` | Implements `Request` and forwards each call to the current Request. |
 | `Http\PassThroughResponse` | Implements `Response` and forwards each call to the current Response. A clone is an independent copy. |
 | `Interfaces\CurrentRequestStore` | Holds the current Request and Response. `Stores\SingleSlotRequestStore` keeps one pair per thread. |
 | `Interfaces\RequestResponseFactory` | Builds the app's Request and Response. `Factories\CallbackRequestResponseFactory` wraps two callables. |
 | `Interfaces\RequestLoop` | Waits for the next request. `Loops\FrankenPhpRequestLoop` wraps `frankenphp_handle_request()`, and `Loops\SingleRequestLoop` runs once. |
-| `Events\RequestStarted` | Fired at the start of each request. Its listener, `Listeners\ResetOnRequestStart`, calls `Resetter::reset()`. App code implements `CanReset` and does not listen here. |
+| `Interfaces\ServesOneRequest` | Marks a loop that serves one request per process. The runner rethrows a failed request's exception for such a loop. `SingleRequestLoop` implements it. |
+| `PassThroughBindings` | Lists every type `FrankenPhpInitializer` bound to the pass-through classes, so the runner can check each one. |
+| `Events\RequestStarted` | Fired at the start of each request, before the new Request and Response are built. Its listener, `Listeners\ResetOnRequestStart`, calls `Resetter::reset()`. App code implements `CanReset` and does not listen here. |
 
 ## Known limits
 

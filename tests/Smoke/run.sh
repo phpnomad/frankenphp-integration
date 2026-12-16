@@ -30,13 +30,16 @@ docker run -d --name "$NAME" --network host \
 
 i=0
 until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
-  i=$((i+1)); [ $i -gt 50 ] && { docker logs "$NAME"; exit 1; }
+  i=$((i+1)); [ $i -gt 600 ] && { docker logs "$NAME"; exit 1; }
   sleep 0.2
 done
 
 set +e
 python3 "$HERE/correctness.py" "$N" "$PORT" --max-count "${MAX_REQUESTS:-200}"
 STATUS=$?
-echo "--- worker log lines: $(docker logs "$NAME" 2>&1 | wc -l), smoke-logger criticals: $(docker logs "$NAME" 2>&1 | grep -c 'smoke-logger] critical'), PHP fatals: $(docker logs "$NAME" 2>&1 | grep -ci 'fatal')"
+LOGS=$(docker logs "$NAME" 2>&1)
+echo "--- smoke-logger criticals: $(echo "$LOGS" | grep -c 'smoke-logger] critical')"
+echo "--- error_log entries: worker $(echo "$LOGS" | grep -c 'FrankenPHP worker request failed: RuntimeException: smoke boom'), single-request $(echo "$LOGS" | grep -c 'PHPNomad request failed: RuntimeException: smoke boom'), with trace $(echo "$LOGS" | grep -c 'Stack trace:')"
+echo "--- PHP uncaught fatals: $(echo "$LOGS" | grep -c 'Uncaught RuntimeException: smoke boom'), worker restarts after a crash: $(echo "$LOGS" | grep -c 'unexpected termination')"
 docker stats --no-stream --format 'memory {{.MemUsage}}' "$NAME"
 exit $STATUS
