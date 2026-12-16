@@ -191,9 +191,11 @@ Code that runs outside the runner, such as a CLI command, can still use the pass
 
 WordPress plugins do not load this package. Nothing changes for them.
 
-## Restart after a set number of requests
+## Restart after a set number of requests or seconds
 
 A worker stops after it serves `MAX_REQUESTS` requests. FrankenPHP then starts a fresh worker in its place. This limits slow memory growth. The runner reads `MAX_REQUESTS` from the server variables, which the Caddyfile `env` line sets, or from the process environment. The default is 500. Set `0` for no limit.
+
+A worker can also stop when it gets old. Set `WORKER_MAX_AGE` to a number of seconds. The runner counts from the moment `run()` starts. After each request, it compares the worker's age with the limit and stops once the age reaches it. The default is `0`, which means no age limit. A value that is not a whole number of 0 or more counts as `0`.
 
 ```caddyfile
 worker {
@@ -201,12 +203,37 @@ worker {
 	num 8
 	match *
 	env MAX_REQUESTS 500
+	env WORKER_MAX_AGE 300
 }
 ```
 
-To set the value in code, pass `new WorkerSettings(1000)` as the second argument to `WorkerRunner`.
+Set `WORKER_MAX_AGE` when your service reads config or secrets at boot and needs to pick up a change. A rotated signing secret is the common case. A worker keeps the value it read when it booted, so without an age limit it keeps the old secret until it reaches `MAX_REQUESTS`. With a limit of 300, a worker serves its last request once it is five minutes old, and the worker that replaces it boots with the new secret.
 
-Set the thread count and the request limit from the service's measured memory. Each worker thread boots its own copy of the app.
+The runner never interrupts a request. It checks the age after a request ends. This means an idle worker cannot stop on its own, because it is blocked while it waits for the next request. A worker that passes its age limit while idle serves one more request and then stops. On a quiet service, the old config can answer that last request.
+
+When you set both limits, the first one a worker reaches ends it. A busy worker usually reaches `MAX_REQUESTS` first. A quiet worker usually reaches `WORKER_MAX_AGE` first.
+
+To set the values in code, pass `new WorkerSettings(1000, 300)` as the second argument to `WorkerRunner`. The first number is the request limit and the second is the age limit in seconds.
+
+### Stop on a check of your own
+
+Some apps need a different signal than age, such as a config file that changed on disk. Pass a callable as the third argument to `WorkerSettings`. The runner calls it after each request. When it returns `true`, the worker stops after that request.
+
+```php
+$bootTime = filemtime('/app/config/fleet.json');
+
+$settings = new WorkerSettings(500, 300, function () use ($bootTime): bool {
+	clearstatcache(true, '/app/config/fleet.json');
+
+	return filemtime('/app/config/fleet.json') !== $bootTime;
+});
+
+(new WorkerRunner($container, $settings))->run($handler);
+```
+
+The check runs once per request, so keep it cheap. If it throws, the runner writes the error to the log, calls the error callback, and keeps the worker running. The same limit applies as for the age check. An idle worker serves one more request before it sees the change.
+
+Set the thread count and the limits from the service's measured memory. Each worker thread boots its own copy of the app.
 
 ## Public API
 
@@ -214,7 +241,7 @@ Set the thread count and the request limit from the service's measured memory. E
 | --- | --- |
 | `FrankenPhpInitializer` | Binds the store, the pass-through Request and Response, the factory, and the container as `Resetter`. Registers the reset listener. Load it last. |
 | `WorkerRunner` | Runs the request loop around your handler. Takes the booted container, optional `WorkerSettings`, an optional `RequestLoop`, and an optional error callback for worker mode. |
-| `WorkerSettings` | Holds the request limit. `WorkerSettings::fromEnvironment()` reads `MAX_REQUESTS`. |
+| `WorkerSettings` | Holds the request limit, the age limit in seconds, and an optional stop check. `WorkerSettings::fromEnvironment()` reads `MAX_REQUESTS` and `WORKER_MAX_AGE`. |
 | `Http\PassThroughRequest` | Implements `Request` and forwards each call to the current Request. |
 | `Http\PassThroughResponse` | Implements `Response` and forwards each call to the current Response. A clone is an independent copy. |
 | `Interfaces\CurrentRequestStore` | Holds the current Request and Response. `Stores\SingleSlotRequestStore` keeps one pair per thread. |
