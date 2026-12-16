@@ -1,0 +1,19 @@
+{
+	auto_https off
+	admin off
+	frankenphp {
+		num_threads 8
+	}
+}
+
+:{$SMOKE_PORT:8099} {
+	root * /repo/tests/Smoke/app
+	php_server {
+		try_files {path} worker.php
+		worker {
+			file /repo/tests/Smoke/app/worker.php
+			num 4
+			match *
+		}
+	}
+}

@@ -2,3 +2,6 @@
 composer.lock
 .phpunit.result.cache
 .phpunit.cache/
+/tests/Smoke/app/vendor/
+/tests/Smoke/app/composer.lock
+/tests/Smoke/results/
